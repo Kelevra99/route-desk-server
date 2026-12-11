@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from time import time_ns
 from urllib.request import Request, urlopen
 
 
@@ -56,8 +57,11 @@ B/wTVj/2JCBnZFP9ZNut7ZH2qUupdvplmufih5E+cPYVAgMBAAE=
 """
 
 
-def fetch(path, limit):
-    with urlopen(Request(ROOT + path, headers={"User-Agent": "RouteDesk-Installer/1"}), timeout=35) as response:
+def fetch(path, limit, *, timeout=35):
+    if path == "latest/download/route-desk.json":
+        # GitHub can briefly keep the previous release redirect after publishing.
+        path += f"?rd_check={time_ns()}"
+    with urlopen(Request(ROOT + path, headers={"User-Agent": "RouteDesk-Installer/1"}), timeout=timeout) as response:
         data = response.read(limit + 1)
         if not response.geturl().startswith("https://") or not data or len(data) > limit:
             raise ValueError("Некорректный ответ GitHub")
