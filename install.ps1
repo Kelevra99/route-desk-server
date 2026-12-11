@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = 'https://github.com/Kelevra99/route-desk-server/releases'
 $key = '<RSAKeyValue><Modulus>xN9r4V7jTjuscfDIatqXD/Xa69LBm6SxCQlETqAHP9djD7KUr5cv1rjZEuesi7ndpV0D9PwGfeu6/x8hc7DxMpOna7w9BCtGpD/L+ngqSWwU4NXngcv+jfElLjl2m/uAXTELoZNAEDP2tHPBNyBfFW5SiXRIyqKWaK2gLEe83xYzcSLcgXm3N0JzCV9ZOnXeBN5EUv/arOf1xDVIpGg1n6Y9/6H34Yyfuqwc8TqwwWTbaqONzvB1UFUl/wEhtUGXHxp+R2cmiQWwX5YlHSlgnIGaFXFHgV5k+pbfZlwB2Iwbrt96mlKou82ugz9NtpNevT8LvxeDqZG16/O1JIhCRAjqGTKR5z9cHYBwgbjrJRrmsK3aB8QNz6mIpQ2f5v8FJnFrMA/+9UHqZengY/2tbLEuNmIpDfuwTb1QzjBXFCAiyxO6Vc9D04qv8/sc06MOC9FUW4V+2UdQq8deSaz5B/wTVj/2JCBnZFP9ZNut7ZH2qUupdvplmufih5E+cPYV</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
-$doc = Invoke-RestMethod -Uri "$root/latest/download/route-desk.json" -TimeoutSec 30
+$rdManifest = "$root/latest/download/route-desk.json?rd_check=$([guid]::NewGuid().ToString('N'))"
+$doc = Invoke-RestMethod -UseBasicParsing -Uri $rdManifest -TimeoutSec 30
 if ($doc -is [string]) { $doc = $doc | ConvertFrom-Json }
 $data = [Convert]::FromBase64String($doc.Payload)
 $signature = [Convert]::FromBase64String($doc.Signature)
