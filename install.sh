@@ -125,10 +125,13 @@ def unpack(info, directory):
     return package
 
 
-def activate(package):
+def activate(package, *, resume=False):
     # Keep configuration, keys, certificates and the database outside the software directory.
     for unit in (SERVICE, "route-desk-update.service", "route-desk-update.timer"):
-        if (package / unit).read_bytes() != (Path("/etc/systemd/system") / unit).read_bytes():
+        current = Path("/etc/systemd/system") / unit
+        if resume and unit != SERVICE and not current.exists() and not current.is_symlink():
+            continue
+        if current.is_symlink() or (package / unit).read_bytes() != current.read_bytes():
             raise ValueError(f"Изменилась служба {unit}. Требуется обновление установщика.")
     backup = LIVE.with_name(LIVE.name + ".previous")
     if backup.exists() or backup.is_symlink():
@@ -144,11 +147,15 @@ def activate(package):
         try:
             target.rename(LIVE)
             # Type=notify only reports success once local HTTPS and SOCKS are healthy.
-            subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=90)
+            subprocess.run(["systemctl", "start" if resume else "restart", SERVICE], check=True, timeout=90)
         except BaseException:
+            if resume:
+                subprocess.run(["systemctl", "stop", SERVICE], check=False, timeout=30)
             if LIVE.exists():
                 LIVE.rename(Path(stage) / "failed")
             backup.rename(LIVE)
+            if resume:
+                raise RuntimeError("Служба не запустилась. Данные и прежние файлы сохранены. Проверьте journalctl -u route-desk-native.service -n 25 --no-pager") from None
             subprocess.run(["systemctl", "reset-failed", SERVICE], check=False)
             subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=90)
             raise RuntimeError("Новая версия не запустилась. Восстановлена предыдущая версия.") from None
