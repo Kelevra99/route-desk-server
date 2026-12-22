@@ -27,11 +27,19 @@ DATA = Path('/var/lib/route-desk-native')
 ACME = Path('/etc/route-desk-acme')
 BOT = Path('/opt/route-desk-certbot')
 MAIN = 'route-desk-native.service'
+DAITA_DROPIN = SYSTEM / (MAIN + '.d') / 'route-desk-daita.conf'
+DAITA_DROPIN_SHA256 = '52f80d2a489ae65627c6b279e5f467d5b27c7e5f03a2c51c32445a3021de360f'
 UPDATE = 'route-desk-update.timer'
 RENEW = 'route-desk-acme.timer'
 LOCK = Path('/run/lock/route-desk-native-install.lock')
 # Refuse edited or unrelated units, including overrides with different stop commands.
+WSS = Path('/opt/route-desk-wss')
+WSS_RUNNING = ('route-desk-wss-refresh.timer','route-desk-wss.service','route-desk-wss-grants.service')
 UNITS = {
+    'route-desk-wss-grants.service': '79fa6df43f09c9746f5412996311d2c490a3e7dd6e761170b889c2ee597d195d',
+    'route-desk-wss-refresh.service': '0028d4d30fa21fabf7ad380accd82a73059bb76de992b61d1ed915e5fda7f541',
+    'route-desk-wss-refresh.timer': '368d6dcccd7952772f27d686e4311f3db49a6dc43e99d3c238c13263f2cfb62d',
+    'route-desk-wss.service': '9174727cca3f32ea5de04983f8a4853dfc8817f5dbf2310e292ff58e77248e9c',
     MAIN: '2e34748a6f9d5f0615de5a36449e485547e6e43baf30695194eb893723d50c60',
     UPDATE: '551bdc51f35323ebb2901b2c095a59dfcc1fe9436315978db04beee1e3159410',
     'route-desk-update.service': '63ed2c2603dec0f077be472f9b706b5705ebb4bc841128568156749d7d96f1e3',
@@ -72,12 +80,21 @@ def inventory():
             require(not fragment, f'Посторонняя служба {unit}')
             continue
         owned(path)
+        dropins = prop(unit, 'DropInPaths')
+        if unit == MAIN and dropins == str(DAITA_DROPIN):
+            owned(DAITA_DROPIN.parent)
+            owned(DAITA_DROPIN)
+            require(list(DAITA_DROPIN.parent.iterdir()) == [DAITA_DROPIN]
+                    and hashlib.sha256(DAITA_DROPIN.read_bytes()).hexdigest() == DAITA_DROPIN_SHA256,
+                    'Проверьте изменения в настройках службы DAITA.')
+            files.append(DAITA_DROPIN.parent)
+            dropins = ''
         require(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
-                and fragment == str(path) and not prop(unit, 'DropInPaths')
+                and fragment == str(path) and not dropins
                 and prop(unit, 'NeedDaemonReload') == 'no', f'Проверьте изменения в {unit}')
         files.append(path)
         units.append(unit)
-        target = 'multi-user' if unit == MAIN else 'timers'
+        target = 'multi-user' if unit == MAIN or unit in WSS_RUNNING[1:] else 'timers'
         link = SYSTEM / (target + '.target.wants') / unit
         if exists(link):
             owned(link.parent)
@@ -89,6 +106,12 @@ def inventory():
             owned(path)
             require(path.is_dir() and not path.is_mount(), f'Проверьте каталог {path}')
             files.append(path)
+    if exists(WSS):
+        owned(WSS)
+        owned(WSS / '.managed')
+        require(WSS.is_dir() and not WSS.is_mount() and all(u in units for u in WSS_RUNNING),
+                'Проверьте установку Chrome WSS.')
+        files.append(WSS)
     if not files:
         return [], []
     if any(p in files for p in (APP, CONF, DATA)):
@@ -113,9 +136,9 @@ def inventory():
     require(not exists(APP.with_name(APP.name + '.previous')), 'Обнаружена незавершённая замена версии.')
     for line in Path('/proc/self/mountinfo').read_text().splitlines():
         mount = line.split()[4]
-        require(not any(mount.startswith(str(p) + '/') for p in paths), f'Вложенное монтирование {mount}')
+        require(not any(mount.startswith(str(p) + '/') for p in paths + [WSS]), f'Вложенное монтирование {mount}')
     for unit in units:
-        if unit not in (MAIN, UPDATE, RENEW):
+        if unit not in (MAIN, UPDATE, RENEW, *WSS_RUNNING):
             require(prop(unit, 'ActiveState') in ('inactive','failed'), f'Дождитесь завершения {unit}')
     return files, units
 
@@ -191,12 +214,12 @@ def uninstall(files, units, packages):
     backup = Path(tempfile.mkdtemp(dir='/root', prefix='rd-uninstall-'))
     archive = backup / 'route-desk.tar'
     print('Закрытая резервная копия', backup, flush=True)
-    active = [u for u in (UPDATE, RENEW, MAIN) if u in units and prop(u,'ActiveState') == 'active']
+    active = [u for u in (UPDATE, RENEW, MAIN, *reversed(WSS_RUNNING)) if u in units and prop(u,'ActiveState') == 'active']
     (backup / 'active').write_text(''.join(u + '\n' for u in active))
     (backup / 'packages').write_text(''.join(k + '=' + v + '\n' for k,v in packages.items()))
     staged = []
     try:
-        for unit in (UPDATE, RENEW):
+        for unit in (UPDATE, RENEW, *WSS_RUNNING):
             if unit in units:
                 run('systemctl','stop',unit)
         # Avoid removing files while a pending renewal or update is running.

@@ -43,6 +43,7 @@ LIVE = Path("/opt/route-desk-native")
 SERVICE = "route-desk-native.service"
 META = "github-release.json"
 APP = ("admin.py", "panel.py", "start.py", "store.py", "wireguard.py", "windows_setup.py", "github_update.py", META)
+DAITA_APP = ("gotatun-linux", "gotatun-LICENSE", "gotatun-LICENSE-CLOUDFLARE")
 PUBLIC_KEY = b"""-----BEGIN PUBLIC KEY-----
 MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxN9r4V7jTjuscfDIatqX
 D/Xa69LBm6SxCQlETqAHP9djD7KUr5cv1rjZEuesi7ndpV0D9PwGfeu6/x8hc7Dx
@@ -137,6 +138,21 @@ def activate(package, *, resume=False):
             continue
         if current.is_symlink() or (package / unit).read_bytes() != current.read_bytes():
             raise ValueError(f"Изменилась служба {unit}. Требуется обновление установщика.")
+    files = APP
+    local = LIVE / "windows-local.json"
+    if local.exists():
+        manifest = json.loads(local.read_bytes())
+        version(manifest["WindowsVersion"])
+        installer = LIVE / ("RouteDeskSetup-" + manifest["WindowsVersion"] + ".exe")
+        if (local.is_symlink() or installer.is_symlink() or
+                hashlib.sha256(installer.read_bytes()).hexdigest() != manifest["WindowsSha256"].lower()):
+            raise ValueError("Проверьте локальный установщик Windows")
+        files += (local.name, installer.name)
+    if (LIVE / DAITA_APP[0]).is_file():
+        dropin = Path("/etc/systemd/system") / (SERVICE + ".d") / "route-desk-daita.conf"
+        if dropin.is_symlink() or dropin.read_bytes() != (package / dropin.name).read_bytes():
+            raise ValueError("Изменилась служба DAITA. Требуется обновление установщика.")
+        files += DAITA_APP
     backup = LIVE.with_name(LIVE.name + ".previous")
     if backup.exists() or backup.is_symlink():
         raise RuntimeError(f"Проверьте сохранённую версию {backup}")
@@ -144,9 +160,10 @@ def activate(package, *, resume=False):
         target = Path(stage) / "app"
         target.mkdir()
         target.chmod(0o755)
-        for filename in APP:
-            shutil.copyfile(package / filename, target / filename)
-            (target / filename).chmod(0o644)
+        for filename in files:
+            source = LIVE if filename == local.name or filename.startswith("RouteDeskSetup-") else package
+            shutil.copyfile(source / filename, target / filename)
+            (target / filename).chmod(0o755 if filename == DAITA_APP[0] else 0o644)
         LIVE.rename(backup)
         try:
             target.rename(LIVE)
@@ -171,7 +188,9 @@ def main(mode):
         raise ValueError("Допустимые параметры --check, --install или --update")
     if mode != "--check" and os.geteuid() != 0:
         raise PermissionError("Требуются права администратора")
-    if mode == "--update":
+    existing = mode == "--install" and (LIVE / META).is_file() and not subprocess.run(
+        ["systemctl", "is-active", "--quiet", SERVICE]).returncode
+    if mode == "--update" or existing:
         lock = open("/run/lock/route-desk-native-install.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -187,9 +206,10 @@ def main(mode):
         directory = Path(work)
         print("Проверяем подписанный релиз Route Desk на GitHub…", flush=True)
         info = verify(fetch("latest/download/route-desk.json", 32768), directory)
-        if mode == "--update":
+        if mode == "--update" or existing:
             current = json.loads((LIVE / META).read_bytes())
-            if version(info["Version"]) <= version(current["Version"]):
+            newer = version(info["Version"]) > version(current["Version"])
+            if not newer and (not existing or info["Version"] != current["Version"]):
                 print("Новых версий нет.")
                 return
             if version(info["WindowsVersion"]) < version(current["WindowsVersion"]):
@@ -201,8 +221,13 @@ def main(mode):
                                               cwd=package, text=True).strip()
             print("IP сервера", address or "нужно будет ввести вручную")
             print("Пакет проверен. Установка не запускалась.")
-        elif mode == "--update":
-            activate(package)
+        elif mode == "--update" or existing:
+            if newer:
+                activate(package)
+            if existing or Path("/opt/route-desk-wss/.managed").is_file():
+                subprocess.run(["bash", package / "install-wss.sh"], check=True)
+            if existing:
+                subprocess.run(["python3", "-B", LIVE / "admin.py", "--panel"], check=True)
             print("Обновление установлено.")
         else:
             subprocess.run(["bash", package / "setup-native.sh"], check=True)
